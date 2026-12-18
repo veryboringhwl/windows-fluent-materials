@@ -5,7 +5,8 @@ use windows::Graphics::Effects::{
     IGraphicsEffect, IGraphicsEffect_Impl, IGraphicsEffectSource, IGraphicsEffectSource_Impl,
 };
 use windows::UI::Composition::{
-    CompositionEffectBrush, CompositionEffectFactory, CompositionEffectSourceParameter, Compositor,
+    CompositionColorBrush, CompositionEffectBrush, CompositionEffectFactory,
+    CompositionEffectSourceParameter, Compositor,
 };
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_BLEND_MODE, D2D1_BLEND_MODE_COLOR, D2D1_BLEND_MODE_LUMINOSITY, D2D1_BORDER_MODE,
@@ -18,10 +19,14 @@ use windows::Win32::Graphics::Direct2D::{
 use windows::Win32::System::WinRT::Graphics::Direct2D::{
     GRAPHICS_EFFECT_PROPERTY_MAPPING, IGraphicsEffectD2D1Interop, IGraphicsEffectD2D1Interop_Impl,
 };
-use windows::core::{ComObject, Error, GUID, HRESULT, HSTRING, Interface, PCWSTR, Result};
+use windows::core::{
+    AgileReference, ComObject, Error, GUID, HRESULT, HSTRING, Interface, PCWSTR, Result,
+};
 
-use crate::material::{Material, MaterialRecipe, Rgb, Theme, recipe};
+use crate::material::{Material, MaterialRecipe, Rgb, Theme};
 
+const BACKDROP_SOURCE: &str = "Backdrop";
+const BLURRED_WALLPAPER_BACKDROP_SOURCE: &str = "BlurredWallpaperBackdrop";
 const E_INVALIDARG: HRESULT = HRESULT(0x8007_0057_u32 as i32);
 const E_FAIL: HRESULT = HRESULT(0x8000_4005_u32 as i32);
 
@@ -29,24 +34,34 @@ const E_FAIL: HRESULT = HRESULT(0x8000_4005_u32 as i32);
 ///
 /// Construct one factory per `(material, theme)` for a [`Compositor`] and call
 /// [`Self::create_brush`] whenever a new visual needs the material. The factory
-/// retains the compositor it was created from.
+/// retains the compositor it was created from and must be used on that
+/// compositor's UI thread.
 pub struct MaterialBrushFactory {
     compositor: Compositor,
     material: Material,
+    recipe: MaterialRecipe,
     factory: CompositionEffectFactory,
 }
 
 impl MaterialBrushFactory {
     /// Compiles the material effect graph for the given compositor, material, and theme.
     pub fn new(compositor: &Compositor, material: Material, theme: Theme) -> Result<Self> {
-        let root = build_effect_graph(material, recipe(material, theme))?;
+        let recipe = material.recipe(theme);
+        let root = build_effect_graph(material, recipe)?;
         let factory = compositor.CreateEffectFactory(&root.effect)?;
-        Ok(Self { compositor: compositor.clone(), material, factory })
+        Ok(Self { compositor: compositor.clone(), material, recipe, factory })
     }
 
     /// Returns the material variant this factory renders.
+    #[must_use]
     pub const fn material(&self) -> Material {
         self.material
+    }
+
+    /// Returns the resolved recipe this factory was built from.
+    #[must_use]
+    pub const fn recipe(&self) -> MaterialRecipe {
+        self.recipe
     }
 
     /// Creates a fresh brush with its system backdrop source bound.
@@ -59,13 +74,26 @@ impl MaterialBrushFactory {
         match self.material {
             Material::Mica | Material::MicaAlt => {
                 let backdrop = self.compositor.TryCreateBlurredWallpaperBackdropBrush()?;
-                brush.SetSourceParameter(&HSTRING::from("BlurredWallpaperBackdrop"), &backdrop)?;
+                brush.SetSourceParameter(
+                    &HSTRING::from(BLURRED_WALLPAPER_BACKDROP_SOURCE),
+                    &backdrop,
+                )?;
             }
             Material::Acrylic(_) => {
                 let backdrop = self.compositor.CreateHostBackdropBrush()?;
-                brush.SetSourceParameter(&HSTRING::from("Backdrop"), &backdrop)?;
+                brush.SetSourceParameter(&HSTRING::from(BACKDROP_SOURCE), &backdrop)?;
             }
         }
+        Ok(brush)
+    }
+
+    /// Creates an opaque solid brush using the recipe's fallback color.
+    ///
+    /// This is intended for inactive-window states, material policy fallback,
+    /// and graceful degradation when brush creation fails.
+    pub fn create_fallback_brush(&self) -> Result<CompositionColorBrush> {
+        let brush = self.compositor.CreateColorBrush()?;
+        brush.SetColor(self.recipe.fallback.to_color())?;
         Ok(brush)
     }
 }
@@ -98,16 +126,8 @@ struct D2DEffect {
     effect_id: GUID,
     name: Mutex<HSTRING>,
     properties: Vec<EffectProperty>,
-    sources: Vec<ComSource>,
+    sources: Vec<AgileReference<IGraphicsEffectSource>>,
 }
-
-/// COM interface pointers stored inside the agile effect object. Reference counting is
-/// thread-safe and the effect graph is immutable after creation.
-#[derive(Clone)]
-struct ComSource(IGraphicsEffectSource);
-
-unsafe impl Send for ComSource {}
-unsafe impl Sync for ComSource {}
 
 impl IGraphicsEffect_Impl for D2DEffect_Impl {
     fn Name(&self) -> Result<HSTRING> {
@@ -153,10 +173,7 @@ impl IGraphicsEffectD2D1Interop_Impl for D2DEffect_Impl {
     }
 
     fn GetSource(&self, index: u32) -> Result<IGraphicsEffectSource> {
-        self.sources
-            .get(index as usize)
-            .map(|source| source.0.clone())
-            .ok_or_else(|| Error::from_hresult(E_INVALIDARG))
+        self.sources.get(index as usize).ok_or_else(|| Error::from_hresult(E_INVALIDARG))?.resolve()
     }
 
     fn GetSourceCount(&self) -> Result<u32> {
@@ -175,11 +192,15 @@ impl EffectNode {
         properties: Vec<EffectProperty>,
         sources: Vec<IGraphicsEffectSource>,
     ) -> Result<Self> {
+        let sources = sources
+            .iter()
+            .map(AgileReference::new)
+            .collect::<Result<Vec<AgileReference<IGraphicsEffectSource>>>>()?;
         let object = ComObject::new(D2DEffect {
             effect_id,
             name: Mutex::new(HSTRING::new()),
             properties,
-            sources: sources.into_iter().map(ComSource).collect(),
+            sources,
         });
         Ok(Self {
             effect: object.to_interface::<IGraphicsEffect>(),
@@ -240,11 +261,11 @@ fn build_effect_graph(material: Material, recipe: MaterialRecipe) -> Result<Effe
 
     match material {
         Material::Mica | Material::MicaAlt => {
-            let backdrop = effect_source_parameter("BlurredWallpaperBackdrop")?;
+            let backdrop = effect_source_parameter(BLURRED_WALLPAPER_BACKDROP_SOURCE)?;
             blend_material_layers(&backdrop, &luminosity_color, &tint_color)
         }
         Material::Acrylic(_) => {
-            let backdrop = effect_source_parameter("Backdrop")?;
+            let backdrop = effect_source_parameter(BACKDROP_SOURCE)?;
             let opaque_fallback = EffectNode::color_source(recipe.fallback, 1.0)?;
             let blended = EffectNode::composite(
                 &opaque_fallback.source,

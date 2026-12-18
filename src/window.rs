@@ -25,7 +25,7 @@ pub fn create_dispatcher_queue_controller() -> Result<DispatcherQueueController>
         threadType: DQTYPE_THREAD_CURRENT,
         apartmentType: DQTAT_COM_ASTA,
     };
-    // SAFETY: `options` is fully initialized and points to the current thread for the call.
+    // SAFETY: `options` is fully initialized and targets the current thread.
     unsafe { CreateDispatcherQueueController(options) }
 }
 
@@ -40,27 +40,42 @@ pub fn create_desktop_window_target(
     unsafe { interop.CreateDesktopWindowTarget(hwnd, is_topmost) }
 }
 
-/// Prepares a top-level window for transparent composition content and live host backdrop sampling.
+/// Extends the DWM frame into the entire client area.
 ///
-/// This extends the DWM frame into the entire client area and enables
-/// `DWMWA_USE_HOSTBACKDROPBRUSH`, which Desktop Acrylic's host backdrop brush
-/// requires. Create the window with `WS_EX_NOREDIRECTIONBITMAP` so its client
-/// area is rendered solely by composition. The attribute is harmless for windows
-/// that only use Mica or Mica Alt.
-pub fn prepare_window(hwnd: HWND) -> Result<()> {
+/// Transparent composition windows normally call this so the DWM frame and
+/// client area form one continuous surface.
+pub fn extend_frame_into_client_area(hwnd: HWND) -> Result<()> {
     let margins =
         MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 };
-    // SAFETY: `hwnd` is a live top-level window; both calls pass valid pointers to
-    // stack values for the duration of the call.
+    // SAFETY: `hwnd` is a live top-level window and `margins` remains valid for the call.
+    unsafe { DwmExtendFrameIntoClientArea(hwnd, &margins) }
+}
+
+/// Enables `DWMWA_USE_HOSTBACKDROPBRUSH` for live host backdrop sampling.
+///
+/// Desktop Acrylic requires this attribute so its host backdrop brush samples
+/// the live desktop/window backdrop instead of returning black. The attribute
+/// is harmless for windows that only use Mica or Mica Alt.
+pub fn enable_host_backdrop(hwnd: HWND) -> Result<()> {
+    let enable_host_backdrop: i32 = 1;
+    // SAFETY: `hwnd` is a live top-level window; the attribute pointer and byte
+    // length describe a valid `i32` for the duration of the call.
     unsafe {
-        DwmExtendFrameIntoClientArea(hwnd, &margins)?;
-        let enable_host_backdrop: i32 = 1;
         DwmSetWindowAttribute(
             hwnd,
             DWMWA_USE_HOSTBACKDROPBRUSH,
             &enable_host_backdrop as *const i32 as *const core::ffi::c_void,
             std::mem::size_of::<i32>() as u32,
-        )?;
+        )
     }
-    Ok(())
+}
+
+/// Prepares a top-level window for transparent composition content and live host backdrop sampling.
+///
+/// This calls [`extend_frame_into_client_area`] and [`enable_host_backdrop`].
+/// Create the window with `WS_EX_NOREDIRECTIONBITMAP` so its client area is
+/// rendered solely by composition.
+pub fn prepare_window(hwnd: HWND) -> Result<()> {
+    extend_frame_into_client_area(hwnd)?;
+    enable_host_backdrop(hwnd)
 }

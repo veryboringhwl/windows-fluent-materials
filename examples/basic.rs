@@ -3,7 +3,7 @@
 //! Run with:
 //! `cargo run --example basic`
 //! `cargo run --example basic -- mica light`
-//! `cargo run --example basic -- acrylic thin dark`
+//! `cargo run --example basic -- acrylic-thin dark`
 //!
 //! Press Escape to close the window.
 
@@ -12,17 +12,15 @@ use windows_fluent_materials::windows::UI::Composition::Compositor;
 use windows_fluent_materials::windows::Win32::Foundation::HWND;
 use windows_fluent_materials::windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows_fluent_materials::windows::Win32::UI::WindowsAndMessaging::{WM_KEYDOWN, WS_POPUP};
-use windows_fluent_materials::{
-    AcrylicKind, Material, MaterialBrushFactory, Theme, recipe, window,
-};
+use windows_fluent_materials::{AcrylicKind, Material, MaterialBrushFactory, Theme, window};
 
 fn main() -> windows_fluent_materials::windows::core::Result<()> {
     let mut material = Material::acrylic();
     let mut theme = Theme::Dark;
     for arg in std::env::args().skip(1) {
         match arg.as_str() {
-            "mica" => material = Material::Mica,
-            "mica-alt" => material = Material::MicaAlt,
+            "mica" => material = Material::mica(),
+            "mica-alt" => material = Material::mica_alt(),
             "acrylic" => material = Material::acrylic(),
             "acrylic-base" => material = Material::Acrylic(AcrylicKind::Base),
             "acrylic-thin" => material = Material::Acrylic(AcrylicKind::Thin),
@@ -67,14 +65,18 @@ fn main() -> windows_fluent_materials::windows::core::Result<()> {
     let clip = compositor.CreateGeometricClipWithGeometry(&geometry)?;
     material_visual.SetClip(&clip)?;
 
-    match MaterialBrushFactory::new(&compositor, material, theme)
-        .and_then(|factory| factory.create_brush())
-    {
-        Ok(brush) => material_visual.SetBrush(&brush)?,
+    match MaterialBrushFactory::new(&compositor, material, theme) {
+        Ok(factory) => match factory.create_brush() {
+            Ok(brush) => material_visual.SetBrush(&brush)?,
+            Err(error) => {
+                eprintln!("material brush unavailable, using fallback color: {error}");
+                material_visual.SetBrush(&factory.create_fallback_brush()?)?;
+            }
+        },
         Err(error) => {
-            eprintln!("material unavailable, using fallback color: {error}");
+            eprintln!("material factory unavailable, using fallback color: {error}");
             let fallback = compositor.CreateColorBrush()?;
-            fallback.SetColor(recipe(material, theme).fallback.to_color())?;
+            fallback.SetColor(material.fallback_color(theme).to_color())?;
             material_visual.SetBrush(&fallback)?;
         }
     }
