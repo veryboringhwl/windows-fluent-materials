@@ -1,0 +1,46 @@
+[package]
+name = "windows-fluent-materials"
+version = "0.1.0"
+edition = "2024"
+authors = ["veryboringhwl"]
+license = "MIT"
+description = "Native Windows 11 Fluent backdrop materials (Mica, Mica Alt, Desktop Acrylic) via Windows.UI.Composition without Windows App SDK"
+repository = "https://github.com/veryboringhwl/windows-fluent-materials"
+keywords = ["windows", "mica", "acrylic", "composition", "fluent"]
+categories = ["gui", "os::windows-apis"]
+readme = "README.md"
+
+[dependencies]
+windows-core = { git = "https://github.com/microsoft/windows-rs", rev = "1db473b25b925546ebda3d7e530f4db5fe6dc2ee" }
+windows = { git = "https://github.com/microsoft/windows-rs", rev = "1db473b25b925546ebda3d7e530f4db5fe6dc2ee", features = [
+    "Foundation",
+    "Graphics_Effects",
+    "System",
+    "UI",
+    "UI_Composition",
+    "UI_Composition_Desktop",
+    "Win32_Foundation",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_Dwm",
+    "Win32_System_WinRT",
+    "Win32_System_WinRT_Composition",
+    "Win32_System_WinRT_Graphics_Direct2D",
+    "Win32_UI_Controls",
+] }
+
+[dev-dependencies]
+windows = { git = "https://github.com/microsoft/windows-rs", rev = "1db473b25b925546ebda3d7e530f4db5fe6dc2ee", features = [
+    "Foundation_Numerics",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+windows-window = { git = "https://github.com/microsoft/windows-rs", rev = "1db473b25b925546ebda3d7e530f4db5fe6dc2ee" }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
